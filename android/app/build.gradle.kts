@@ -5,6 +5,11 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// CI reads the durable app-specific key from encrypted repository secrets.
+val persistentStorePath = System.getenv("PUSH2UNLOCK_KEYSTORE_PATH")
+val persistentStorePassword = System.getenv("PUSH2UNLOCK_KEYSTORE_PASSWORD")
+val persistentSigning = !persistentStorePath.isNullOrBlank() && !persistentStorePassword.isNullOrBlank()
+
 android {
     namespace = "com.example.push2unlock"
     compileSdk = 36  // Updated for camera and usage_stats compatibility
@@ -30,11 +35,25 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (persistentSigning) {
+            create("push2unlock") {
+                storeFile = file(persistentStorePath!!)
+                storePassword = persistentStorePassword
+                keyAlias = "push2unlock"
+                keyPassword = persistentStorePassword
+                storeType = "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (persistentSigning) signingConfig = signingConfigs.getByName("push2unlock")
+        }
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Never sign a release with a disposable debug certificate.
+            if (persistentSigning) signingConfig = signingConfigs.getByName("push2unlock")
         }
     }
 }
