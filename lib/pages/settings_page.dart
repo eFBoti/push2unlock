@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'exercise_page.dart';
+import '../services/parental_pin.dart';
+import '../services/app_lock_service.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -10,7 +12,7 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver {
   final List<String> _popularApps = [
     'Instagram',
     'X',
@@ -34,16 +36,57 @@ class _SettingsPageState extends State<SettingsPage> {
   String _selectedExercise = 'Head Nods';
   int _selectedRepCount = 10;
   PermissionStatus _cameraPermissionStatus = PermissionStatus.denied;
+  bool _sessionLocked = false;
+  bool _unlocking = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadSettings();
     _checkCameraPermission();
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if ((state == AppLifecycleState.paused || state == AppLifecycleState.hidden) &&
+        mounted && !_sessionLocked) {
+      setState(() => _sessionLocked = true);
+    }
+  }
+
+  Future<void> _unlockSettings() async {
+    if (_unlocking) return;
+    _unlocking = true;
+    try {
+      if (await ParentPin.authorize(context, 'settings') && mounted) {
+        await _loadSettings();
+        if (mounted) setState(() => _sessionLocked = false);
+      }
+    } finally {
+      _unlocking = false;
+    }
+  }
+
+  Future<void> _changeParentPin() async {
+    if (_sessionLocked) return;
+    final changed = await ParentPin.change(context);
+    if (changed && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Parent PIN updated')),
+      );
+    }
+  }
+
   Future<void> _loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() {
       _selectedApps = prefs.getStringList('selectedApps') ?? ['Instagram', 'X'];
       _selectedRewardTime = prefs.getInt('rewardTime') ?? 10;
@@ -53,11 +96,13 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _saveSettings() async {
+    if (_sessionLocked) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList('selectedApps', _selectedApps);
     await prefs.setInt('rewardTime', _selectedRewardTime);
     await prefs.setString('exerciseType', _selectedExercise);
     await prefs.setInt('repCount', _selectedRepCount);
+    await AppLockService().syncSettings();
   }
 
   Future<void> _checkCameraPermission() async {
@@ -75,6 +120,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   void _showAddAppDialog() {
+    if (_sessionLocked) return;
     final unselectedApps = _popularApps
         .where((app) => !_selectedApps.contains(app))
         .toList();
@@ -84,6 +130,7 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: (context) => _AddAppDialog(
         popularApps: unselectedApps,
         onAppSelected: (app) {
+          if (_sessionLocked || !mounted) return;
           setState(() {
             if (!_selectedApps.contains(app)) {
               _selectedApps.add(app);
@@ -97,6 +144,16 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_sessionLocked) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Settings locked')),
+        body: Center(child: FilledButton.icon(
+          onPressed: _unlockSettings,
+          icon: const Icon(Icons.lock_open),
+          label: const Text('Unlock with parent PIN'),
+        )),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -107,6 +164,19 @@ class _SettingsPageState extends State<SettingsPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          _buildSectionHeader('Parental protection'),
+          const SizedBox(height: 12),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.lock),
+              title: const Text('Change parent PIN'),
+              subtitle: const Text('Six-digit PIN for pausing and settings'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _changeParentPin,
+            ),
+          ),
+          const SizedBox(height: 24),
+
           // Monitored Apps Section
           _buildSectionHeader('Monitored Apps'),
           const SizedBox(height: 12),
