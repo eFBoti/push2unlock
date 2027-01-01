@@ -109,6 +109,8 @@ class _DeviceProtectionPageState extends State<DeviceProtectionPage> {
             _row('App-control policy (Force stop / Clear data)', _flag('userControlDisabled'),
               subtitle: _flag('supportsUserControl') ? 'Verify the actual Android app settings' : 'Requires Android 11 or later'),
             _row('Android system app locking enabled', _flag('managedLockEnabled')),
+            _row('Unlock instruction configured', _flag('unlockMessageConfigured'),
+                subtitle: 'System dialog text depends on the device manufacturer'),
             _row('Camera permission fixed by policy', _flag('cameraFixed')),
             _row('Usage access currently granted', _flag('usageAccess')),
             _row('Display over other apps currently granted', _flag('overlayAccess')),
