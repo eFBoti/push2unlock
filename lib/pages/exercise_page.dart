@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:camera/camera.dart';
 import 'package:google_mlkit_pose_detection/google_mlkit_pose_detection.dart';
 import '../widgets/pose_painter.dart';
@@ -79,7 +80,7 @@ class _ExercisePageState extends State<ExercisePage> {
 
       _cameraController = CameraController(
         frontCamera,
-        ResolutionPreset.low,
+        ResolutionPreset.medium,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.nv21, // Force NV21 for Android
       );
@@ -182,6 +183,8 @@ class _ExercisePageState extends State<ExercisePage> {
     setState(() {
       _currentReps = reps;
     });
+    HapticFeedback.mediumImpact();
+    SystemSound.play(SystemSoundType.click);
     print('✅ Rep completed! Total: $reps/${widget.repCount}');
   }
 
@@ -300,6 +303,20 @@ class _ExercisePageState extends State<ExercisePage> {
                 ),
               ),
             ),
+
+            if (_exerciseDetector is SquatsDetector && !_exerciseComplete)
+              Positioned(
+                bottom: 24, left: 12, right: 12,
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  color: Colors.black87,
+                  child: Text(
+                    (_exerciseDetector as SquatsDetector).status,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white, fontSize: 16),
+                  ),
+                ),
+              ),
 
             // Close Button
             Positioned(
