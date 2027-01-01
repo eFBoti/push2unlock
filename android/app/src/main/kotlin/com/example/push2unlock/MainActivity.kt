@@ -1,7 +1,7 @@
 package com.example.push2unlock
 
-import android.app.ActivityManager
-import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -14,12 +14,59 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.example.push2unlock/app_control"
     private val TAG = "Push2Unlock"
+    private var channel: MethodChannel? = null
+    private var deliveringBlock = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        channel!!.setMethodCallHandler { call, result ->
             when (call.method) {
+                "startNativeMonitoring" -> {
+                    try {
+                        saveNativeConfig(call.argument<List<String>>("apps"), call.argument<Number>("deadline"))
+                        if (!checkOverlayPermission()) {
+                            result.success(false)
+                        } else {
+                            MonitorService.prefs(this).edit().putBoolean(MonitorService.ENABLED, true).apply()
+                            launchMonitor()
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)
+                            }
+                            result.success(true)
+                        }
+                    } catch (e: Exception) {
+                        MonitorService.prefs(this).edit().putBoolean(MonitorService.ENABLED, false).apply()
+                        result.error("START_MONITOR", e.message, null)
+                    }
+                }
+                "updateNativeConfig" -> {
+                    saveNativeConfig(call.argument<List<String>>("apps"), call.argument<Number>("deadline"))
+                    result.success(true)
+                }
+                "restoreNativeMonitoring" -> {
+                    val enabled = MonitorService.prefs(this).getBoolean(MonitorService.ENABLED, false)
+                    try {
+                        if (enabled && !MonitorService.running && checkOverlayPermission()) launchMonitor()
+                        result.success(enabled && checkOverlayPermission())
+                    } catch (e: Exception) {
+                        result.error("RESTORE_MONITOR", e.message, null)
+                    }
+                }
+                "stopNativeMonitoring" -> {
+                    MonitorService.prefs(this).edit().putBoolean(MonitorService.ENABLED, false)
+                        .remove(MonitorService.PENDING).apply()
+                    stopService(Intent(this, MonitorService::class.java))
+                    result.success(true)
+                }
+                "takePendingBlockedApp" -> {
+                    val prefs = MonitorService.prefs(this)
+                    val pending = prefs.getString(MonitorService.PENDING, null)
+                    prefs.edit().remove(MonitorService.PENDING).apply()
+                    result.success(pending)
+                }
                 "bringToForeground" -> {
                     try {
                         bringAppToForeground()
@@ -42,6 +89,52 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    private fun saveNativeConfig(apps: List<String>?, deadline: Number?) {
+        val prefs = MonitorService.prefs(this)
+        val time = deadline?.toLong() ?: 0L
+        val editor = prefs.edit().putStringSet(MonitorService.APPS, apps?.toSet() ?: emptySet())
+            .putLong(MonitorService.DEADLINE, time)
+        if (time > System.currentTimeMillis()) editor.remove(MonitorService.PENDING)
+        editor.apply()
+    }
+
+    private fun launchMonitor() {
+        val intent = Intent(this, MonitorService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+        else startService(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        deliverPendingBlock()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        deliverPendingBlock()
+    }
+
+    private fun deliverPendingBlock() {
+        if (deliveringBlock) return
+        val prefs = MonitorService.prefs(this)
+        val app = prefs.getString(MonitorService.PENDING, null) ?: return
+        val currentChannel = channel ?: return
+        deliveringBlock = true
+        currentChannel.invokeMethod("nativeAppBlocked", app, object : MethodChannel.Result {
+            override fun success(result: Any?) {
+                deliveringBlock = false
+                if (prefs.getString(MonitorService.PENDING, null) == app) {
+                    prefs.edit().remove(MonitorService.PENDING).apply()
+                }
+            }
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                deliveringBlock = false
+            }
+            override fun notImplemented() { deliveringBlock = false }
+        })
     }
 
     private fun checkOverlayPermission(): Boolean {
