@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'exercise_page.dart';
+import 'device_protection_page.dart';
 import '../services/parental_pin.dart';
 import '../services/app_lock_service.dart';
 
@@ -167,13 +168,29 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
           _buildSectionHeader('Parental protection'),
           const SizedBox(height: 12),
           Card(
-            child: ListTile(
-              leading: const Icon(Icons.lock),
-              title: const Text('Change parent PIN'),
-              subtitle: const Text('Six-digit PIN for pausing and settings'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: _changeParentPin,
-            ),
+            child: Column(children: [
+              ListTile(
+                leading: const Icon(Icons.lock),
+                title: const Text('Change parent PIN'),
+                subtitle: const Text('Six-digit PIN for pausing and settings'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _changeParentPin,
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.verified_user),
+                title: const Text('Android device protection'),
+                subtitle: const Text('Optional Device Owner policies'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  if (!_sessionLocked) {
+                    Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => const DeviceProtectionPage(),
+                    ));
+                  }
+                },
+              ),
+            ]),
           ),
           const SizedBox(height: 24),
 
