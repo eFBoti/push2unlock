@@ -50,7 +50,7 @@ class DeviceProtection(private val context: Context) {
             "usageAccess" to usage,
             "overlayAccess" to Settings.canDrawOverlays(context),
             "errors" to errors
-        )
+        ) + ManagedAppLock.status(context)
     }
 
     fun enable(): Map<String, Any> {
@@ -80,8 +80,13 @@ class DeviceProtection(private val context: Context) {
         return status(errors)
     }
 
+    fun setSystemLock(enabled: Boolean): Map<String, Any> =
+        status(ManagedAppLock.setEnabled(context, enabled))
+
     fun disable(): Map<String, Any> {
         if (!isOwner()) return status()
+        val suspensionErrors = ManagedAppLock.setEnabled(context, false)
+        if (suspensionErrors.isNotEmpty()) return status(suspensionErrors)
         val errors = mutableListOf<String>()
         try { dpm.setUninstallBlocked(admin, pkg, false) }
         catch (_: Exception) { errors.add("Uninstall policy could not be removed.") }
