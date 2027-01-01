@@ -49,6 +49,30 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.example.push2unlock/device_protection")
+            .setMethodCallHandler { call, result ->
+                if (call.method !in listOf("status", "enable", "disable", "releaseTestOwner")) {
+                    result.notImplemented()
+                } else if (call.method != "status" && !ParentPinStore.consumeDeviceProtectionGrant()) {
+                    result.error("PIN_REQUIRED", "Verify the parent PIN before changing device protection", null)
+                } else {
+                    pinWorker.execute {
+                        try {
+                            val protection = DeviceProtection(applicationContext)
+                            val response = when (call.method) {
+                                "enable" -> protection.enable()
+                                "disable" -> protection.disable()
+                                "releaseTestOwner" -> protection.releaseTestOwner()
+                                else -> protection.status()
+                            }
+                            runOnUiThread { result.success(response) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.error("DEVICE_PROTECTION", "Android device protection operation failed", null) }
+                        }
+                    }
+                }
+            }
+
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         channel!!.setMethodCallHandler { call, result ->
             when (call.method) {
