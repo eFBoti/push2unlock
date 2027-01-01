@@ -5,121 +5,65 @@ class SquatsDetector {
   final int targetReps;
   final Function(int) onRepComplete;
   final Function() onExerciseComplete;
-
   int _currentReps = 0;
-  bool _isSquatting = false;
-  double? _previousShoulderY;
-  double? _standingShoulderY; // Reference Y when standing
-  static const double _squatDepthThreshold = 60.0; // pixels of vertical movement
-  
-  // Throttling for logs
-  DateTime? _lastLogTime;
-  static const Duration _logThrottle = Duration(milliseconds: 200);
-
-  SquatsDetector({
-    required this.targetReps,
-    required this.onRepComplete,
-    required this.onExerciseComplete,
-  });
+  bool _ready = false;
+  bool _down = false;
+  int _stable = 0;
+  double? _standingY;
+  String status = 'Stand upright, full body visible';
+  SquatsDetector({required this.targetReps, required this.onRepComplete,
+    required this.onExerciseComplete});
 
   void processPose(Pose pose) {
-    final now = DateTime.now();
-    final shouldLog = _lastLogTime == null || now.difference(_lastLogTime!) >= _logThrottle;
-    
-    // Get shoulder landmarks
-    final leftShoulder = pose.landmarks[PoseLandmarkType.leftShoulder];
-    final rightShoulder = pose.landmarks[PoseLandmarkType.rightShoulder];
-    
-    // Need both shoulders detected
-    if (leftShoulder == null || rightShoulder == null) {
-      if (shouldLog) {
-        print('⚠️ [Squats] Shoulders not detected');
-        _lastLogTime = now;
-      }
+    if (_currentReps >= targetReps) return;
+    final angles = <double>[];
+    final hips = <double>[];
+    final lengths = <double>[];
+    for (final side in [
+      [PoseLandmarkType.leftShoulder, PoseLandmarkType.leftHip, PoseLandmarkType.leftKnee, PoseLandmarkType.leftAnkle],
+      [PoseLandmarkType.rightShoulder, PoseLandmarkType.rightHip, PoseLandmarkType.rightKnee, PoseLandmarkType.rightAnkle],
+    ]) {
+      final s = pose.landmarks[side[0]];
+      final h = pose.landmarks[side[1]];
+      final k = pose.landmarks[side[2]];
+      final a = pose.landmarks[side[3]];
+      if (s == null || h == null || k == null || a == null ||
+          [s,h,k,a].any((p) => p.likelihood < 0.5)) continue;
+      final ux = h.x-k.x, uy = h.y-k.y;
+      final vx = a.x-k.x, vy = a.y-k.y;
+      final norm = sqrt((ux*ux+uy*uy)*(vx*vx+vy*vy));
+      final torso = sqrt(pow(s.x-h.x,2)+pow(s.y-h.y,2));
+      if (norm < 1 || torso < 5) continue;
+      angles.add(acos(((ux*vx+uy*vy)/norm).clamp(-1.0,1.0))*180/pi);
+      hips.add(h.y);
+      lengths.add(torso);
+    }
+    if (angles.isEmpty) {
+      status = 'Show hips, knees and ankles';
+      _stable = 0;
       return;
     }
-    
-    if (leftShoulder.likelihood < 0.7 || rightShoulder.likelihood < 0.7) {
-      if (shouldLog) {
-        print('⚠️ [Squats] Low confidence - Left: ${(leftShoulder.likelihood * 100).toStringAsFixed(0)}%, Right: ${(rightShoulder.likelihood * 100).toStringAsFixed(0)}%');
-        _lastLogTime = now;
-      }
-      return;
-    }
-
-    // Calculate average shoulder Y position (vertical position)
-    final currentShoulderY = (leftShoulder.y + rightShoulder.y) / 2;
-    
-    // Initialize standing position on first detection
-    if (_standingShoulderY == null) {
-      _standingShoulderY = currentShoulderY;
-      print('🔄 [Squats] Initializing... Standing shoulder position: ${currentShoulderY.toStringAsFixed(1)}');
-      _previousShoulderY = currentShoulderY;
-      return;
-    }
-    
-    if (shouldLog) {
-      print('📍 [Squats] Left Shoulder: (${leftShoulder.x.toStringAsFixed(0)}, ${leftShoulder.y.toStringAsFixed(0)}) | Right Shoulder: (${rightShoulder.x.toStringAsFixed(0)}, ${rightShoulder.y.toStringAsFixed(0)})');
-      print('📐 [Squats] Avg Shoulder Y: ${currentShoulderY.toStringAsFixed(1)} | Standing Y: ${_standingShoulderY!.toStringAsFixed(1)} | Confidence: L${(leftShoulder.likelihood * 100).toStringAsFixed(0)}% R${(rightShoulder.likelihood * 100).toStringAsFixed(0)}%');
-    }
-
-    if (_previousShoulderY != null) {
-      // Calculate vertical movement from standing position
-      final verticalDrop = currentShoulderY - _standingShoulderY!;
-      final deltaY = currentShoulderY - _previousShoulderY!;
-      
-      if (shouldLog) {
-        print('📊 [Squats] Vertical Drop: ${verticalDrop.toStringAsFixed(1)}px | Delta Y: ${deltaY.toStringAsFixed(1)}px | Threshold: $_squatDepthThreshold px | State: ${_isSquatting ? "SQUATTING" : "STANDING"}');
-        _lastLogTime = now;
-      }
-
-      // Detect squat down (shoulders drop significantly)
-      if (!_isSquatting && verticalDrop > _squatDepthThreshold) {
-        _isSquatting = true;
-        print('⬇️ [Squats] ✅ SQUAT DOWN DETECTED! Drop: ${verticalDrop.toStringAsFixed(1)}px');
-      }
-      // Detect squat up (shoulders return to standing position)
-      else if (_isSquatting && verticalDrop < _squatDepthThreshold / 2) {
-        _isSquatting = false;
-        _currentReps++;
-        print('⬆️ [Squats] ✅ SQUAT COMPLETED! Returned to: ${verticalDrop.toStringAsFixed(1)}px from standing');
-        print('🎯 [Squats] REP COMPLETED! Total Reps: $_currentReps/$targetReps');
-        
-        // Update standing reference (in case user moves slightly)
-        _standingShoulderY = currentShoulderY;
-        
-        onRepComplete(_currentReps);
-
-        if (_currentReps >= targetReps) {
-          print('🎉 [Squats] 🏆 EXERCISE COMPLETE! All $_currentReps reps done!');
-          onExerciseComplete();
-        }
-      }
-    }
-
-    _previousShoulderY = currentShoulderY;
-  }
-
-  double _calculateAngle(Point<double> a, Point<double> b, Point<double> c) {
-    // Calculate angle at point b using vectors ba and bc
-    final ba = Point(a.x - b.x, a.y - b.y);
-    final bc = Point(c.x - b.x, c.y - b.y);
-
-    final dotProduct = ba.x * bc.x + ba.y * bc.y;
-    final magnitudeBA = sqrt(ba.x * ba.x + ba.y * ba.y);
-    final magnitudeBC = sqrt(bc.x * bc.x + bc.y * bc.y);
-
-    final cosAngle = dotProduct / (magnitudeBA * magnitudeBC);
-    final angleRadians = acos(cosAngle.clamp(-1.0, 1.0));
-    final angleDegrees = angleRadians * 180 / pi;
-
-    return angleDegrees;
+    final angle = angles.reduce((a,b)=>a+b)/angles.length;
+    final y = hips.reduce((a,b)=>a+b)/hips.length;
+    final scale = lengths.reduce((a,b)=>a+b)/lengths.length;
+    final drop = _standingY == null ? 0.0 : (y-_standingY!)/scale;
+    status = 'Knee: ${angle.round()}° | Drop: ${drop.toStringAsFixed(2)} | ${!_ready ? "Stand" : _down ? "Rise" : "Squat"}';
+    final condition = !_ready ? angle >= 155 : !_down
+      ? (angle <= 120 || (angle <= 145 && drop >= 0.30))
+      : angle >= 155;
+    if (!condition) { _stable = 0; return; }
+    if (++_stable < 2) return;
+    _stable = 0;
+    if (!_ready) { _ready = true; _standingY = y; return; }
+    if (!_down) { _down = true; return; }
+    _down = false;
+    _standingY = y;
+    onRepComplete(++_currentReps);
+    if (_currentReps >= targetReps) onExerciseComplete();
   }
 
   void reset() {
-    _currentReps = 0;
-    _isSquatting = false;
-    _previousShoulderY = null;
-    _standingShoulderY = null;
+    _currentReps = 0; _ready = false; _down = false;
+    _stable = 0; _standingY = null;
   }
 }
