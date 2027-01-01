@@ -25,7 +25,8 @@ object ManagedAppLock {
     private const val ERRORS = "errors"
     private const val SUPPORT_OWNED = "support_message_owned"
     private const val SUPPORT_PREVIOUS = "support_message_previous"
-    const val UNLOCK_MESSAGE = "A feloldáshoz nyisd meg a Push2Unlockot, és végezd el a gyakorlatot. / To unlock apps, open Push2Unlock and complete the exercise."
+    private const val SUPPORT_LAST = "support_message_last"
+    private const val LEGACY_UNLOCK_MESSAGE = "A feloldáshoz nyisd meg a Push2Unlockot, és végezd el a gyakorlatot. / To unlock apps, open Push2Unlock and complete the exercise."
     private var lastSignature = ""
     private var lastCheckElapsed = -10000L
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -64,6 +65,7 @@ object ManagedAppLock {
         return mapOf(
             "managedLockEnabled" to isEnabled(context),
             "unlockMessageConfigured" to supportMessageConfigured(context),
+            "unlockMessageLanguage" to UnlockText.forSystem(context).language,
             "managedSuspended" to (p.getStringSet(HELD, emptySet()) ?: emptySet()).sorted(),
             "managedUnresolved" to (p.getStringSet(UNRESOLVED, emptySet()) ?: emptySet()).sorted(),
             "managedErrors" to (p.getStringSet(ERRORS, emptySet()) ?: emptySet()).sorted()
@@ -73,15 +75,19 @@ object ManagedAppLock {
     private fun supportMessageConfigured(context: Context): Boolean {
         if (!owner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         return try {
-            manager(context).getShortSupportMessage(admin(context))?.toString() == UNLOCK_MESSAGE
+            manager(context).getShortSupportMessage(admin(context))?.toString() == UnlockText.forSystem(context).unlockMessage
         } catch (_: Exception) { false }
     }
 
     /** Android's supported administrator help text; OEMs decide where to display it. */
     @Synchronized fun ensureSupportMessage(context: Context): Boolean {
         if (!isEnabled(context)) return false
-        if (supportMessageConfigured(context)) return true
+        val message = UnlockText.forSystem(context).unlockMessage
         val p = prefs(context)
+        if (supportMessageConfigured(context)) {
+            if (p.getBoolean(SUPPORT_OWNED, false)) p.edit().putString(SUPPORT_LAST, message).apply()
+            return true
+        }
         return try {
             val dpm = manager(context)
             val a = admin(context)
@@ -92,8 +98,10 @@ object ManagedAppLock {
                 else editor.putString(SUPPORT_PREVIOUS, previous)
                 if (!editor.commit()) return false
             }
-            dpm.setShortSupportMessage(a, UNLOCK_MESSAGE)
-            supportMessageConfigured(context)
+            dpm.setShortSupportMessage(a, message)
+            val configured = supportMessageConfigured(context)
+            if (configured) p.edit().putString(SUPPORT_LAST, message).apply()
+            configured
         } catch (_: Exception) {
             false
         }
@@ -105,10 +113,10 @@ object ManagedAppLock {
         try {
             val dpm = manager(context)
             val a = admin(context)
-            if (dpm.getShortSupportMessage(a)?.toString() == UNLOCK_MESSAGE) {
+            if (dpm.getShortSupportMessage(a)?.toString() == p.getString(SUPPORT_LAST, LEGACY_UNLOCK_MESSAGE)) {
                 dpm.setShortSupportMessage(a, p.getString(SUPPORT_PREVIOUS, null))
             }
-            p.edit().remove(SUPPORT_OWNED).remove(SUPPORT_PREVIOUS).apply()
+            p.edit().remove(SUPPORT_OWNED).remove(SUPPORT_PREVIOUS).remove(SUPPORT_LAST).apply()
         } catch (_: Exception) {
             Log.w("Push2UnlockMonitor", "Could not restore the previous administrator help text")
         }
