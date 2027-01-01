@@ -23,6 +23,9 @@ object ManagedAppLock {
     private const val HELD = "suspended_by_us"
     private const val UNRESOLVED = "unresolved"
     private const val ERRORS = "errors"
+    private const val SUPPORT_OWNED = "support_message_owned"
+    private const val SUPPORT_PREVIOUS = "support_message_previous"
+    const val UNLOCK_MESSAGE = "A feloldáshoz nyisd meg a Push2Unlockot, és végezd el a gyakorlatot. / To unlock apps, open Push2Unlock and complete the exercise."
     private var lastSignature = ""
     private var lastCheckElapsed = -10000L
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -60,10 +63,55 @@ object ManagedAppLock {
         val p = prefs(context)
         return mapOf(
             "managedLockEnabled" to isEnabled(context),
+            "unlockMessageConfigured" to supportMessageConfigured(context),
             "managedSuspended" to (p.getStringSet(HELD, emptySet()) ?: emptySet()).sorted(),
             "managedUnresolved" to (p.getStringSet(UNRESOLVED, emptySet()) ?: emptySet()).sorted(),
             "managedErrors" to (p.getStringSet(ERRORS, emptySet()) ?: emptySet()).sorted()
         )
+    }
+
+    private fun supportMessageConfigured(context: Context): Boolean {
+        if (!owner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        return try {
+            manager(context).getShortSupportMessage(admin(context))?.toString() == UNLOCK_MESSAGE
+        } catch (_: Exception) { false }
+    }
+
+    /** Android's supported administrator help text; OEMs decide where to display it. */
+    @Synchronized fun ensureSupportMessage(context: Context): Boolean {
+        if (!isEnabled(context)) return false
+        if (supportMessageConfigured(context)) return true
+        val p = prefs(context)
+        return try {
+            val dpm = manager(context)
+            val a = admin(context)
+            if (!p.getBoolean(SUPPORT_OWNED, false)) {
+                val previous = dpm.getShortSupportMessage(a)?.toString()
+                val editor = p.edit().putBoolean(SUPPORT_OWNED, true)
+                if (previous == null) editor.remove(SUPPORT_PREVIOUS)
+                else editor.putString(SUPPORT_PREVIOUS, previous)
+                if (!editor.commit()) return false
+            }
+            dpm.setShortSupportMessage(a, UNLOCK_MESSAGE)
+            supportMessageConfigured(context)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun restoreSupportMessage(context: Context) {
+        val p = prefs(context)
+        if (!p.getBoolean(SUPPORT_OWNED, false) || !owner(context)) return
+        try {
+            val dpm = manager(context)
+            val a = admin(context)
+            if (dpm.getShortSupportMessage(a)?.toString() == UNLOCK_MESSAGE) {
+                dpm.setShortSupportMessage(a, p.getString(SUPPORT_PREVIOUS, null))
+            }
+            p.edit().remove(SUPPORT_OWNED).remove(SUPPORT_PREVIOUS).apply()
+        } catch (_: Exception) {
+            Log.w("Push2UnlockMonitor", "Could not restore the previous administrator help text")
+        }
     }
 
     private fun resolve(context: Context, names: Set<String>): Pair<Set<String>, Set<String>> {
@@ -120,6 +168,7 @@ object ManagedAppLock {
         if (!value) {
             val failures = releaseAll(context)
             if (failures.isNotEmpty()) return failures
+            restoreSupportMessage(context)
             prefs(context).edit().putBoolean(ENABLED, false).remove(UNRESOLVED).remove(ERRORS).commit()
             lastSignature = ""
             return emptyList()
@@ -128,7 +177,9 @@ object ManagedAppLock {
             return listOf("Could not save managed lock mode.")
         }
         lastSignature = ""
-        return reconcile(context, true)
+        val errors = reconcile(context, true)
+        return if (ensureSupportMessage(context)) errors
+        else errors + "Android did not accept the custom unlock instruction; see the Push2Unlock notification."
     }
 
     private fun installed(context: Context, pkg: String): Boolean = try {
