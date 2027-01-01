@@ -5,7 +5,6 @@ import 'package:usage_stats/usage_stats.dart';
 import 'settings_page.dart';
 import 'exercise_page.dart';
 import 'blocked_app_page.dart';
-import '../services/foreground_app_detector.dart';
 import '../services/app_lock_service.dart';
 
 class DashboardPage extends StatefulWidget {
@@ -18,9 +17,10 @@ class DashboardPage extends StatefulWidget {
 class _DashboardPageState extends State<DashboardPage> {
   bool _isServiceRunning = false;
   List<MonitoredApp> _monitoredApps = [];
-  final ForegroundAppDetector _appDetector = ForegroundAppDetector();
   final AppLockService _appLockService = AppLockService();
   bool _hasUsagePermission = false;
+  bool _blockPageShowing = false;
+  bool _changingMonitoring = false;
   
   // Countdown timer state
   DateTime? _countdownEndTime;
@@ -33,13 +33,19 @@ class _DashboardPageState extends State<DashboardPage> {
   void initState() {
     super.initState();
     print('✅ Dashboard loaded successfully!');
-    _loadInitialData();
-    _checkUsagePermission();
+    _appLockService.onAppBlocked = _showBlockedApp;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _loadInitialData();
+      await _checkUsagePermission();
+      final enabled = await _appLockService.attach();
+      if (mounted) setState(() => _isServiceRunning = enabled);
+    });
   }
 
   Future<void> _checkUsagePermission() async {
     final hasPermission = await UsageStats.checkUsagePermission();
     print('🔍 Usage permission check result: $hasPermission');
+    if (!mounted) return;
     setState(() {
       _hasUsagePermission = hasPermission ?? false;
     });
@@ -116,77 +122,62 @@ class _DashboardPageState extends State<DashboardPage> {
     }
   }
 
-  Future<void> _toggleService() async {
-    print('🔘 Start/Stop button pressed! Current state: ${_isServiceRunning ? "Running" : "Stopped"}');
-    print('📊 Has usage permission: $_hasUsagePermission');
-    
-    if (!_isServiceRunning && !_hasUsagePermission) {
-      // Permission not granted, show dialog
-      final shouldRequest = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('⚠️ Permission Required'),
-          content: const Text(
-            'Usage Stats permission is required to monitor foreground apps.\n\n'
-            'Please grant the permission in Settings to enable monitoring.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Grant Permission'),
-            ),
-          ],
-        ),
-      );
-      
-      if (shouldRequest == true) {
-        await UsageStats.grantUsagePermission();
-        await _checkUsagePermission();
-      }
-      return;
-    }
-    
-    setState(() {
-      _isServiceRunning = !_isServiceRunning;
-    });
-    
-    // Start or stop foreground app monitoring and app lock
-    if (_isServiceRunning) {
-      await _appDetector.startMonitoring();
-      
-      // Set up callback for when app is blocked
-      _appLockService.onAppBlocked = (appName) {
-        if (mounted) {
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => BlockedAppPage(appName: appName),
-            ),
-          );
-        }
-      };
-      
-      await _appLockService.startMonitoring();
-    } else {
-      _appDetector.stopMonitoring();
-      _appLockService.stopMonitoring();
-    }
-    
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          _isServiceRunning
-              ? '✅ Monitoring started - Check terminal logs!'
-              : '⏸️ Monitoring stopped',
-        ),
-        duration: const Duration(seconds: 2),
-      ),
+  Future<void> _showBlockedApp(String appName) async {
+    if (!mounted || _blockPageShowing) return;
+    _blockPageShowing = true;
+    final earnTime = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => BlockedAppPage(appName: appName)),
     );
+    _blockPageShowing = false;
+    if (mounted && earnTime == true) await _startExercise();
+  }
+
+  Future<void> _toggleService() async {
+    if (_changingMonitoring) return;
+    _changingMonitoring = true;
+    try {
+      if (_isServiceRunning) {
+        await _appLockService.stopMonitoring();
+        if (mounted) setState(() => _isServiceRunning = false);
+        return;
+      }
+
+      await _checkUsagePermission();
+      if (!_hasUsagePermission) {
+        if (!mounted) return;
+        final shouldRequest = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Usage access required'),
+            content: const Text('Grant usage access, then return and press Start again.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+              ElevatedButton(onPressed: () => Navigator.pop(context, true), child: const Text('Grant Permission')),
+            ],
+          ),
+        );
+        if (shouldRequest == true) await UsageStats.grantUsagePermission();
+        return;
+      }
+      final enabled = await _appLockService.startMonitoring();
+      if (!mounted) return;
+      setState(() => _isServiceRunning = enabled);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(enabled
+            ? 'Monitoring active in the background'
+            : 'Grant display-over-apps permission, then press Start again'),
+        duration: const Duration(seconds: 3),
+      ));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not change monitoring status')),
+        );
+      }
+    } finally {
+      _changingMonitoring = false;
+    }
   }
 
   Future<void> _startExercise() async {
@@ -239,12 +230,14 @@ class _DashboardPageState extends State<DashboardPage> {
     if (_countdownEndTime != null) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt('countdownEndTime', _countdownEndTime!.millisecondsSinceEpoch);
+      await _appLockService.syncSettings();
     }
   }
 
   Future<void> _clearCountdownEndTime() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('countdownEndTime');
+    await _appLockService.syncSettings();
   }
 
   int _getRemainingSeconds() {
@@ -262,7 +255,6 @@ class _DashboardPageState extends State<DashboardPage> {
 
   @override
   void dispose() {
-    _appDetector.dispose();
     _appLockService.dispose();
     _countdownTimer?.cancel();
     super.dispose();
@@ -284,7 +276,8 @@ class _DashboardPageState extends State<DashboardPage> {
                 context,
                 MaterialPageRoute(builder: (_) => const SettingsPage()),
               );
-              _reloadSettings();
+              await _reloadSettings();
+              await _appLockService.syncSettings();
             },
           ),
         ],
