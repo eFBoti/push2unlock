@@ -10,6 +10,7 @@ class SquatsDetector {
   bool _down = false;
   int _stable = 0;
   double? _standingY;
+  double? _standingShoulderY;
   String status = 'Stand upright, full body visible';
   SquatsDetector({required this.targetReps, required this.onRepComplete,
     required this.onExerciseComplete});
@@ -18,6 +19,7 @@ class SquatsDetector {
     if (_currentReps >= targetReps) return;
     final angles = <double>[];
     final hips = <double>[];
+    final shoulders = <double>[];
     final lengths = <double>[];
     for (final side in [
       [PoseLandmarkType.leftShoulder, PoseLandmarkType.leftHip, PoseLandmarkType.leftKnee, PoseLandmarkType.leftAnkle],
@@ -36,6 +38,7 @@ class SquatsDetector {
       if (norm < 1 || torso < 5) continue;
       angles.add(acos(((ux*vx+uy*vy)/norm).clamp(-1.0,1.0))*180/pi);
       hips.add(h.y);
+      shoulders.add(s.y);
       lengths.add(torso);
     }
     if (angles.isEmpty) {
@@ -45,25 +48,30 @@ class SquatsDetector {
     }
     final angle = angles.reduce((a,b)=>a+b)/angles.length;
     final y = hips.reduce((a,b)=>a+b)/hips.length;
+    final shoulderY = shoulders.reduce((a,b)=>a+b)/shoulders.length;
     final scale = lengths.reduce((a,b)=>a+b)/lengths.length;
     final drop = _standingY == null ? 0.0 : (y-_standingY!)/scale;
-    status = 'Knee: ${angle.round()}° | Drop: ${drop.toStringAsFixed(2)} | ${!_ready ? "Stand" : _down ? "Rise" : "Squat"}';
+    final shoulderDrop = _standingShoulderY == null ? 0.0 : (shoulderY-_standingShoulderY!)/scale;
+    final downVotes = (angle <= 130 ? 1 : 0) + (drop >= 0.30 ? 1 : 0) + (shoulderDrop >= 0.30 ? 1 : 0);
+    final upVotes = (angle >= 155 ? 1 : 0) + (drop.abs() <= 0.18 ? 1 : 0) + (shoulderDrop.abs() <= 0.18 ? 1 : 0);
+    status = 'Knee: ${angle.round()}° | Hip: ${drop.toStringAsFixed(2)} | Shoulder: ${shoulderDrop.toStringAsFixed(2)} | ${!_ready ? "Stand" : _down ? "Rise" : "Squat"}';
     final condition = !_ready ? angle >= 155 : !_down
-      ? (angle <= 120 || (angle <= 145 && drop >= 0.30))
-      : angle >= 155;
+      ? (downVotes >= 2 && angle <= 150)
+      : (upVotes >= 2 && angle >= 145);
     if (!condition) { _stable = 0; return; }
     if (++_stable < 2) return;
     _stable = 0;
-    if (!_ready) { _ready = true; _standingY = y; return; }
+    if (!_ready) { _ready = true; _standingY = y; _standingShoulderY = shoulderY; return; }
     if (!_down) { _down = true; return; }
     _down = false;
     _standingY = y;
+    _standingShoulderY = shoulderY;
     onRepComplete(++_currentReps);
     if (_currentReps >= targetReps) onExerciseComplete();
   }
 
   void reset() {
     _currentReps = 0; _ready = false; _down = false;
-    _stable = 0; _standingY = null;
+    _stable = 0; _standingY = null; _standingShoulderY = null;
   }
 }
