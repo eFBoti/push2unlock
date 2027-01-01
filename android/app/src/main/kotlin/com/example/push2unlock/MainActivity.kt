@@ -51,7 +51,7 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.example.push2unlock/device_protection")
             .setMethodCallHandler { call, result ->
-                if (call.method !in listOf("status", "enable", "disable", "releaseTestOwner")) {
+                if (call.method !in listOf("status", "enable", "disable", "releaseTestOwner", "enableSystemLock", "disableSystemLock")) {
                     result.notImplemented()
                 } else if (call.method != "status" && !ParentPinStore.consumeDeviceProtectionGrant()) {
                     result.error("PIN_REQUIRED", "Verify the parent PIN before changing device protection", null)
@@ -63,6 +63,8 @@ class MainActivity : FlutterActivity() {
                                 "enable" -> protection.enable()
                                 "disable" -> protection.disable()
                                 "releaseTestOwner" -> protection.releaseTestOwner()
+                                "enableSystemLock" -> protection.setSystemLock(true)
+                                "disableSystemLock" -> protection.setSystemLock(false)
                                 else -> protection.status()
                             }
                             runOnUiThread { result.success(response) }
@@ -76,6 +78,7 @@ class MainActivity : FlutterActivity() {
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         channel!!.setMethodCallHandler { call, result ->
             when (call.method) {
+                "isManagedLockEnabled" -> result.success(ManagedAppLock.isEnabled(applicationContext))
                 "startNativeMonitoring" -> {
                     try {
                         if (!ParentPinStore.hasPin(applicationContext)) {
@@ -83,7 +86,7 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
                         saveNativeConfig(call.argument<List<String>>("apps"), call.argument<Number>("deadline"))
-                        if (!checkOverlayPermission()) {
+                        if (!ManagedAppLock.isEnabled(applicationContext) && !checkOverlayPermission()) {
                             result.success(false)
                         } else {
                             MonitorService.prefs(this).edit().putBoolean(MonitorService.ENABLED, true).apply()
@@ -106,8 +109,9 @@ class MainActivity : FlutterActivity() {
                 "restoreNativeMonitoring" -> {
                     val enabled = MonitorService.prefs(this).getBoolean(MonitorService.ENABLED, false)
                     try {
-                        if (enabled && !MonitorService.running && checkOverlayPermission()) launchMonitor()
-                        result.success(enabled && checkOverlayPermission())
+                        val canMonitor = ManagedAppLock.isEnabled(applicationContext) || checkOverlayPermission()
+                        if (enabled && !MonitorService.running && canMonitor) launchMonitor()
+                        result.success(enabled && canMonitor)
                     } catch (e: Exception) {
                         result.error("RESTORE_MONITOR", e.message, null)
                     }
@@ -116,10 +120,16 @@ class MainActivity : FlutterActivity() {
                     if (!ParentPinStore.consumePauseGrant()) {
                         result.error("PIN_REQUIRED", "Verify the parent PIN before pausing protection", null)
                     } else {
-                        MonitorService.prefs(this).edit().putBoolean(MonitorService.ENABLED, false)
-                            .remove(MonitorService.PENDING).apply()
-                        stopService(Intent(this, MonitorService::class.java))
-                        result.success(true)
+                        val errors = if (ManagedAppLock.isEnabled(applicationContext))
+                            ManagedAppLock.releaseAll(applicationContext) else emptyList()
+                        if (errors.isNotEmpty()) {
+                            result.error("SUSPENSION_RELEASE", "Android could not release all selected apps", errors)
+                        } else {
+                            MonitorService.prefs(this).edit().putBoolean(MonitorService.ENABLED, false)
+                                .remove(MonitorService.PENDING).apply()
+                            stopService(Intent(this, MonitorService::class.java))
+                            result.success(true)
+                        }
                     }
                 }
                 "takePendingBlockedApp" -> {
