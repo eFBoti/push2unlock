@@ -16,6 +16,7 @@ object ParentPinStore {
     private const val MAX_ATTEMPTS = 5
     private const val LOCK_MILLIS = 60000L
     private var pauseGrantUntil = 0L
+    private var deviceGrantUntil = 0L
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -55,7 +56,7 @@ object ParentPinStore {
         if (hasPin(context)) return result(false, reason = "already_set")
         if (!valid(pin)) return result(false, reason = "invalid")
         save(context, pin!!)
-        if (purpose == "pause") pauseGrantUntil = SystemClock.elapsedRealtime() + 30000L
+        grantPurpose(purpose)
         return result(true)
     }
 
@@ -77,7 +78,7 @@ object ParentPinStore {
         } else false
         if (ok) {
             p.edit().remove("failures").remove("lockUntil").apply()
-            if (purpose == "pause") pauseGrantUntil = SystemClock.elapsedRealtime() + 30000L
+            grantPurpose(purpose)
             return result(true)
         }
         val failures = p.getInt("failures", 0) + 1
@@ -95,7 +96,22 @@ object ParentPinStore {
         if (checked["ok"] != true) return checked
         save(context, newPin!!)
         pauseGrantUntil = 0L
+        deviceGrantUntil = 0L
         return result(true)
+    }
+
+    private fun grantPurpose(purpose: String?) {
+        val until = SystemClock.elapsedRealtime() + 30000L
+        when (purpose) {
+            "pause" -> pauseGrantUntil = until
+            "device_protection" -> deviceGrantUntil = until
+        }
+    }
+
+    @Synchronized fun consumeDeviceProtectionGrant(): Boolean {
+        val ok = deviceGrantUntil > SystemClock.elapsedRealtime()
+        deviceGrantUntil = 0L
+        return ok
     }
 
     @Synchronized fun consumePauseGrant(): Boolean {
