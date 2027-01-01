@@ -13,7 +13,7 @@ class MonitorBootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
             intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         if (!MonitorService.prefs(context).getBoolean(MonitorService.ENABLED, false)) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+        if (!ManagedAppLock.isEnabled(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
             Log.w("Push2UnlockMonitor", "Automatic restart needs display-over-apps permission")
             return
         }
