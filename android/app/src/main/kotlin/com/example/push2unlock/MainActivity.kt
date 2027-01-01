@@ -10,8 +10,12 @@ import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private val pinWorker = Executors.newSingleThreadExecutor()
+    }
     private val CHANNEL = "com.example.push2unlock/app_control"
     private val TAG = "Push2Unlock"
     private var channel: MethodChannel? = null
@@ -20,11 +24,40 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.example.push2unlock/parental_pin")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasPin" -> result.success(ParentPinStore.hasPin(applicationContext))
+                    "createPin", "verifyPin", "changePin" -> {
+                        val pin = call.argument<String>("pin")
+                        val oldPin = call.argument<String>("oldPin")
+                        val purpose = call.argument<String>("purpose")
+                        pinWorker.execute {
+                            try {
+                                val response = when (call.method) {
+                                    "createPin" -> ParentPinStore.create(applicationContext, pin, purpose)
+                                    "changePin" -> ParentPinStore.change(applicationContext, oldPin, pin)
+                                    else -> ParentPinStore.verify(applicationContext, pin, purpose)
+                                }
+                                runOnUiThread { result.success(response) }
+                            } catch (_: Exception) {
+                                runOnUiThread { result.error("PIN_STORE", "PIN operation failed", null) }
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         channel!!.setMethodCallHandler { call, result ->
             when (call.method) {
                 "startNativeMonitoring" -> {
                     try {
+                        if (!ParentPinStore.hasPin(applicationContext)) {
+                            result.error("PIN_REQUIRED", "Set a parent PIN before starting protection", null)
+                            return@setMethodCallHandler
+                        }
                         saveNativeConfig(call.argument<List<String>>("apps"), call.argument<Number>("deadline"))
                         if (!checkOverlayPermission()) {
                             result.success(false)
@@ -56,10 +89,14 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "stopNativeMonitoring" -> {
-                    MonitorService.prefs(this).edit().putBoolean(MonitorService.ENABLED, false)
-                        .remove(MonitorService.PENDING).apply()
-                    stopService(Intent(this, MonitorService::class.java))
-                    result.success(true)
+                    if (!ParentPinStore.consumePauseGrant()) {
+                        result.error("PIN_REQUIRED", "Verify the parent PIN before pausing protection", null)
+                    } else {
+                        MonitorService.prefs(this).edit().putBoolean(MonitorService.ENABLED, false)
+                            .remove(MonitorService.PENDING).apply()
+                        stopService(Intent(this, MonitorService::class.java))
+                        result.success(true)
+                    }
                 }
                 "takePendingBlockedApp" -> {
                     val prefs = MonitorService.prefs(this)
