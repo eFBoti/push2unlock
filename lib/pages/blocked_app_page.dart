@@ -72,8 +72,7 @@ class BlockedAppPage extends StatelessWidget {
                   // Earn Time Button
                   ElevatedButton.icon(
                     onPressed: () {
-                      Navigator.pop(context);
-                      // Navigation will be handled by dashboard
+                      Navigator.pop(context, true);
                     },
                     icon: const Icon(Icons.fitness_center, size: 28),
                     label: const Text(
