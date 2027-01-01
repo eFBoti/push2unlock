@@ -19,6 +19,7 @@ jobs:
         with:
           flutter-version: '3.35.7'
           channel: stable
+      - uses: android-actions/setup-android@v3
       - run: sdkmanager "platforms;android-36"
       - run: flutter pub get
       - run: flutter build apk --debug
