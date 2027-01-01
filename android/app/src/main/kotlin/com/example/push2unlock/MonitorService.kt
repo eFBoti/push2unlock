@@ -91,13 +91,25 @@ class MonitorService : Service() {
             Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
         return builder.setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentTitle("Push2Unlock is monitoring")
-            .setContentText("Exercise time limits are active")
+            .setContentText("Open Push2Unlock to earn exercise time")
             .setContentIntent(open)
             .setOngoing(true)
             .build()
     }
 
     private fun checkForeground() {
+        // Device Owner mode is enforced by Android itself, independent of
+        // overlay / usage-access permission and of the foreground activity.
+        if (ManagedAppLock.isEnabled(this)) {
+            val errors = ManagedAppLock.reconcile(this)
+            val tick = SystemClock.elapsedRealtime()
+            if (tick - lastStatusLog >= 15000L) {
+                lastStatusLog = tick
+                if (errors.isNotEmpty()) Log.w("Push2UnlockMonitor", "System lock reports a policy error")
+                else Log.i("Push2UnlockMonitor", "System lock monitoring active")
+            }
+            return
+        }
         val now = System.currentTimeMillis()
         val manager = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         if (lastQuery == 0L || now < lastQuery) {
