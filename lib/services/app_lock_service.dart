@@ -41,8 +41,16 @@ class AppLockService {
     }
   }
 
+  Future<bool> isManagedLockEnabled() async {
+    try {
+      return await platform.invokeMethod<bool>('isManagedLockEnabled') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> startMonitoring() async {
-    if (!await checkOverlayPermission()) {
+    if (!await isManagedLockEnabled() && !await checkOverlayPermission()) {
       await requestOverlayPermission();
       return false;
     }
