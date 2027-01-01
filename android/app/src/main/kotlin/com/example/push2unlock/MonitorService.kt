@@ -41,6 +41,7 @@ class MonitorService : Service() {
     private var lastLaunch = -5000L
     private var lastStatusLog = 0L
     private var managedNotificationLocked: Boolean? = null
+    private var notificationLanguage: String? = null
     private val poll = object : Runnable {
         override fun run() {
             if (!prefs(this@MonitorService).getBoolean(ENABLED, false)) {
@@ -73,6 +74,7 @@ class MonitorService : Service() {
         }
         running = true
         managedNotificationLocked = null
+        notificationLanguage = UnlockText.forSystem(this).language
         if (ManagedAppLock.isEnabled(this)) {
             ManagedAppLock.ensureSupportMessage(this)
         }
@@ -83,10 +85,11 @@ class MonitorService : Service() {
     }
 
     private fun monitoringNotification(locked: Boolean = false): Notification {
+        val text = UnlockText.forSystem(this)
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(NotificationChannel(
-                CHANNEL_ID, "Push2Unlock monitoring", NotificationManager.IMPORTANCE_LOW
+                CHANNEL_ID, text.monitoringTitle, NotificationManager.IMPORTANCE_LOW
             ))
         }
         val open = PendingIntent.getActivity(this, 0,
@@ -94,8 +97,8 @@ class MonitorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
-        val title = if (locked) "Push2Unlock – képernyőidő lejárt" else "Push2Unlock is monitoring"
-        val body = if (locked) ManagedAppLock.UNLOCK_MESSAGE else "Open Push2Unlock to earn exercise time"
+        val title = if (locked) "Push2Unlock – ${text.expiredTitle}" else text.monitoringTitle
+        val body = if (locked) text.unlockMessage else text.monitoringMessage
         return builder.setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentTitle(title)
             .setContentText(body)
@@ -111,8 +114,11 @@ class MonitorService : Service() {
         if (ManagedAppLock.isEnabled(this)) {
             val errors = ManagedAppLock.reconcile(this)
             val locked = prefs(this).getLong(DEADLINE, 0L) <= System.currentTimeMillis()
-            if (managedNotificationLocked != locked) {
+            val language = UnlockText.forSystem(this).language
+            if (managedNotificationLocked != locked || notificationLanguage != language) {
+                if (notificationLanguage != language) ManagedAppLock.ensureSupportMessage(this)
                 managedNotificationLocked = locked
+                notificationLanguage = language
                 try {
                     getSystemService(NotificationManager::class.java)
                         .notify(NOTIFICATION_ID, monitoringNotification(locked))
@@ -128,8 +134,10 @@ class MonitorService : Service() {
             }
             return
         }
-        if (managedNotificationLocked != null) {
+        val language = UnlockText.forSystem(this).language
+        if (managedNotificationLocked != null || notificationLanguage != language) {
             managedNotificationLocked = null
+            notificationLanguage = language
             try {
                 getSystemService(NotificationManager::class.java)
                     .notify(NOTIFICATION_ID, monitoringNotification())
