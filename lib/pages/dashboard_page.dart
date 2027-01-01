@@ -6,6 +6,7 @@ import 'settings_page.dart';
 import 'exercise_page.dart';
 import 'blocked_app_page.dart';
 import '../services/app_lock_service.dart';
+import '../services/parental_pin.dart';
 
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
@@ -21,6 +22,7 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _hasUsagePermission = false;
   bool _blockPageShowing = false;
   bool _changingMonitoring = false;
+  bool _openingSettings = false;
   
   // Countdown timer state
   DateTime? _countdownEndTime;
@@ -38,7 +40,11 @@ class _DashboardPageState extends State<DashboardPage> {
       await _loadInitialData();
       await _checkUsagePermission();
       final enabled = await _appLockService.attach();
-      if (mounted) setState(() => _isServiceRunning = enabled);
+      if (!mounted) return;
+      setState(() => _isServiceRunning = enabled);
+      if (ModalRoute.of(context)?.isCurrent == true) {
+        await ParentPin.ensureConfigured(context);
+      }
     });
   }
 
@@ -138,11 +144,13 @@ class _DashboardPageState extends State<DashboardPage> {
     _changingMonitoring = true;
     try {
       if (_isServiceRunning) {
+        if (!await ParentPin.authorize(context, 'pause') || !mounted) return;
         await _appLockService.stopMonitoring();
         if (mounted) setState(() => _isServiceRunning = false);
         return;
       }
 
+      if (!await ParentPin.ensureConfigured(context) || !mounted) return;
       await _checkUsagePermission();
       if (!_hasUsagePermission) {
         if (!mounted) return;
@@ -177,6 +185,20 @@ class _DashboardPageState extends State<DashboardPage> {
       }
     } finally {
       _changingMonitoring = false;
+    }
+  }
+
+  Future<void> _openSettings() async {
+    if (_openingSettings) return;
+    _openingSettings = true;
+    try {
+      if (!await ParentPin.authorize(context, 'settings') || !mounted) return;
+      await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsPage()));
+      if (!mounted) return;
+      await _reloadSettings();
+      await _appLockService.syncSettings();
+    } finally {
+      _openingSettings = false;
     }
   }
 
@@ -271,14 +293,7 @@ class _DashboardPageState extends State<DashboardPage> {
         actions: [
           IconButton(
             icon: const Icon(Icons.settings),
-            onPressed: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const SettingsPage()),
-              );
-              await _reloadSettings();
-              await _appLockService.syncSettings();
-            },
+            onPressed: _openSettings,
           ),
         ],
       ),
