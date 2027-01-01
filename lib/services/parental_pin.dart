@@ -156,7 +156,9 @@ class _PinDialogState extends State<_PinDialog> {
                 : _changing ? 'Enter your current PIN and choose a new six-digit PIN.'
                 : widget.purpose == 'pause'
                     ? 'Enter the parent PIN to pause app protection.'
-                    : 'Enter the parent PIN to open protected settings.'),
+                    : widget.purpose == 'device_protection'
+                        ? 'Enter the parent PIN to change Android device protection.'
+                        : 'Enter the parent PIN to open protected settings.'),
             if (_changing) _field(_old, 'Current PIN', focus: true),
             _field(_pin, _verifying ? 'Parent PIN' : 'New PIN',
                 focus: !_changing, submit: _verifying),
