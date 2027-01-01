@@ -22,10 +22,45 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Prepare persistent app signing key
+        shell: bash
+        env:
+          PUSH2UNLOCK_KEYSTORE_B64: ${{ secrets.PUSH2UNLOCK_KEYSTORE_B64 }}
+          PUSH2UNLOCK_KEYSTORE_PASSWORD: ${{ secrets.PUSH2UNLOCK_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PUSH2UNLOCK_KEYSTORE_B64" || -z "$PUSH2UNLOCK_KEYSTORE_PASSWORD" ]]; then
+            echo "Configure the two encrypted Push2Unlock signing secrets before building. Refusing to produce an APK with a disposable signing key."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$PUSH2UNLOCK_KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$RUNNER_TEMP/push2unlock.p12"
+          keytool -list -keystore "$RUNNER_TEMP/push2unlock.p12" -storetype PKCS12 -alias push2unlock -storepass:env PUSH2UNLOCK_KEYSTORE_PASSWORD >/dev/null
+          echo "PUSH2UNLOCK_KEYSTORE_PATH=$RUNNER_TEMP/push2unlock.p12" >> "$GITHUB_ENV"
       - run: flutter pub get
-      - run: flutter build apk --debug
+      - name: Build APK with persistent app signing key
+        env:
+          PUSH2UNLOCK_KEYSTORE_PASSWORD: ${{ secrets.PUSH2UNLOCK_KEYSTORE_PASSWORD }}
+        run: flutter build apk --debug
+      - name: Verify APK signer matches the configured key
+        shell: bash
+        env:
+          PUSH2UNLOCK_KEYSTORE_PASSWORD: ${{ secrets.PUSH2UNLOCK_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          expected=$(keytool -exportcert -alias push2unlock -keystore "$PUSH2UNLOCK_KEYSTORE_PATH" -storetype PKCS12 -storepass:env PUSH2UNLOCK_KEYSTORE_PASSWORD | sha256sum | awk '{print $1}')
+          actual=$("${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | awk '/Signer #1 certificate SHA-256 digest:/ {print tolower($NF)}')
+          if [[ -z "$actual" || "$actual" != "$expected" ]]; then
+            echo "APK signature does not match the stored app key. Refusing to upload."
+            exit 1
+          fi
+          echo "APK signing certificate SHA-256: $actual"
       - uses: actions/upload-artifact@v4
         with:
           name: Push2Unlock-APK
           path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
+      - name: Remove temporary signing key from runner
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/push2unlock.p12"
