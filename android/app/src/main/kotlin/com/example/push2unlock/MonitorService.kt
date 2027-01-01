@@ -40,6 +40,7 @@ class MonitorService : Service() {
     private var foregroundPackage: String? = null
     private var lastLaunch = -5000L
     private var lastStatusLog = 0L
+    private var managedNotificationLocked: Boolean? = null
     private val poll = object : Runnable {
         override fun run() {
             if (!prefs(this@MonitorService).getBoolean(ENABLED, false)) {
@@ -71,13 +72,17 @@ class MonitorService : Service() {
             return START_NOT_STICKY
         }
         running = true
+        managedNotificationLocked = null
+        if (ManagedAppLock.isEnabled(this)) {
+            ManagedAppLock.ensureSupportMessage(this)
+        }
         handler.removeCallbacks(poll)
         handler.post(poll)
         Log.i("Push2UnlockMonitor", "Native monitoring started")
         return START_STICKY
     }
 
-    private fun monitoringNotification(): Notification {
+    private fun monitoringNotification(locked: Boolean = false): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(NotificationChannel(
@@ -89,9 +94,12 @@ class MonitorService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
+        val title = if (locked) "Push2Unlock – képernyőidő lejárt" else "Push2Unlock is monitoring"
+        val body = if (locked) ManagedAppLock.UNLOCK_MESSAGE else "Open Push2Unlock to earn exercise time"
         return builder.setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("Push2Unlock is monitoring")
-            .setContentText("Open Push2Unlock to earn exercise time")
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
             .setContentIntent(open)
             .setOngoing(true)
             .build()
@@ -102,6 +110,16 @@ class MonitorService : Service() {
         // overlay / usage-access permission and of the foreground activity.
         if (ManagedAppLock.isEnabled(this)) {
             val errors = ManagedAppLock.reconcile(this)
+            val locked = prefs(this).getLong(DEADLINE, 0L) <= System.currentTimeMillis()
+            if (managedNotificationLocked != locked) {
+                managedNotificationLocked = locked
+                try {
+                    getSystemService(NotificationManager::class.java)
+                        .notify(NOTIFICATION_ID, monitoringNotification(locked))
+                } catch (_: Exception) {
+                    Log.w("Push2UnlockMonitor", "Unlock instruction notification unavailable")
+                }
+            }
             val tick = SystemClock.elapsedRealtime()
             if (tick - lastStatusLog >= 15000L) {
                 lastStatusLog = tick
@@ -109,6 +127,13 @@ class MonitorService : Service() {
                 else Log.i("Push2UnlockMonitor", "System lock monitoring active")
             }
             return
+        }
+        if (managedNotificationLocked != null) {
+            managedNotificationLocked = null
+            try {
+                getSystemService(NotificationManager::class.java)
+                    .notify(NOTIFICATION_ID, monitoringNotification())
+            } catch (_: Exception) {}
         }
         val now = System.currentTimeMillis()
         val manager = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
