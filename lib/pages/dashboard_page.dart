@@ -17,6 +17,7 @@ class DashboardPage extends StatefulWidget {
 
 class _DashboardPageState extends State<DashboardPage> {
   bool _isServiceRunning = false;
+  bool _managedLockEnabled = false;
   List<MonitoredApp> _monitoredApps = [];
   final AppLockService _appLockService = AppLockService();
   bool _hasUsagePermission = false;
@@ -40,8 +41,12 @@ class _DashboardPageState extends State<DashboardPage> {
       await _loadInitialData();
       await _checkUsagePermission();
       final enabled = await _appLockService.attach();
+      final managed = await _appLockService.isManagedLockEnabled();
       if (!mounted) return;
-      setState(() => _isServiceRunning = enabled);
+      setState(() {
+        _isServiceRunning = enabled;
+        _managedLockEnabled = managed;
+      });
       if (ModalRoute.of(context)?.isCurrent == true) {
         await ParentPin.ensureConfigured(context);
       }
@@ -151,8 +156,9 @@ class _DashboardPageState extends State<DashboardPage> {
       }
 
       if (!await ParentPin.ensureConfigured(context) || !mounted) return;
-      await _checkUsagePermission();
-      if (!_hasUsagePermission) {
+      final managed = await _appLockService.isManagedLockEnabled();
+      if (!managed) await _checkUsagePermission();
+      if (!managed && !_hasUsagePermission) {
         if (!mounted) return;
         final shouldRequest = await showDialog<bool>(
           context: context,
@@ -170,10 +176,13 @@ class _DashboardPageState extends State<DashboardPage> {
       }
       final enabled = await _appLockService.startMonitoring();
       if (!mounted) return;
-      setState(() => _isServiceRunning = enabled);
+      setState(() {
+        _isServiceRunning = enabled;
+        _managedLockEnabled = managed;
+      });
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(enabled
-            ? 'Monitoring active in the background'
+            ? (managed ? 'Android system locking active' : 'Monitoring active in the background')
             : 'Grant display-over-apps permission, then press Start again'),
         duration: const Duration(seconds: 3),
       ));
@@ -197,6 +206,8 @@ class _DashboardPageState extends State<DashboardPage> {
       if (!mounted) return;
       await _reloadSettings();
       await _appLockService.syncSettings();
+      final managed = await _appLockService.isManagedLockEnabled();
+      if (mounted) setState(() => _managedLockEnabled = managed);
     } finally {
       _openingSettings = false;
     }
@@ -353,6 +364,15 @@ class _DashboardPageState extends State<DashboardPage> {
                 ),
               ),
               const SizedBox(height: 24),
+
+              if (_managedLockEnabled)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    'Android system locking: when monitoring is on, locked apps are suspended. Open Push2Unlock to earn time.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
 
               // Monitored Apps Header
               Text(
